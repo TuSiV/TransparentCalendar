@@ -9,6 +9,88 @@ let editingId,
   selectedAccountId,
   discovered = [];
 let saveQueue = Promise.resolve();
+let todoistProjects = [], todoistBusy = false, todoistMessage = "", todoistMessageError = false;
+let todoistGeneration = 0;
+function renderTodoistSettings() {
+  const connected = !!settings.todoistConnected;
+  const project = $("todoistProject");
+  const selected = settings.todoistProjectId || "";
+  const options = todoistProjects.map((item) => {
+    const option = text("option", item.name);
+    option.value = item.id;
+    return option;
+  });
+  const placeholder = text("option", selected && !options.some((item) => item.value === selected) ? "已保存项目（待刷新）" : "请选择项目");
+  placeholder.value = selected && !options.some((item) => item.value === selected) ? selected : "";
+  placeholder.disabled = true;
+  project.replaceChildren(placeholder, ...options);
+  project.value = selected;
+  project.disabled = !connected || todoistBusy || !todoistProjects.length;
+  $("todoistToken").disabled = todoistBusy;
+  $("todoistConnect").disabled = todoistBusy;
+  $("todoistConnect").textContent = connected ? "更换 Token" : "连接 Todoist";
+  $("todoistRefresh").disabled = !connected || todoistBusy;
+  $("todoistDisconnect").disabled = !connected || todoistBusy;
+  $("todoistStatus").textContent = todoistMessage || (connected ? "已连接 Todoist" : "尚未连接");
+  $("todoistStatus").classList.toggle("source-error", todoistMessageError);
+  const target = document.querySelector("[data-setting=defaultTaskTarget] option[value=todoist]");
+  target.disabled = !connected || !selected;
+}
+function todoistFeedback(message, error = false) {
+  todoistMessage = message;
+  todoistMessageError = error;
+  renderTodoistSettings();
+}
+async function refreshTodoistProjects() {
+  const generation = ++todoistGeneration;
+  if (!settings.todoistConnected) { todoistProjects = []; renderTodoistSettings(); return; }
+  try {
+    const result = await api.todoistProjects();
+    if (generation !== todoistGeneration) return;
+    todoistProjects = result.projects || [];
+    todoistFeedback(result.error || (todoistProjects.length ? "已连接 Todoist" : "暂无可用项目"), !!result.error);
+  } catch {
+    if (generation === todoistGeneration) todoistFeedback("无法刷新 Todoist 项目，请检查连接", true);
+  }
+}
+async function todoistAction(action, failure) {
+  if (todoistBusy) return;
+  todoistBusy = true;
+  ++todoistGeneration;
+  todoistFeedback("正在处理…");
+  try {
+    await saveQueue;
+    await action();
+    settings = await api.getSettings();
+    syncInputs();
+    await refreshTodoistProjects();
+    if (!settings.todoistConnected) todoistFeedback("尚未连接");
+  } catch (err) {
+    // Never display an arbitrary provider/credential error in the settings UI.
+    todoistFeedback(failure, true);
+  } finally {
+    todoistBusy = false;
+    renderTodoistSettings();
+  }
+}
+$("todoistConnect").onclick = () => {
+  const token = $("todoistToken").value.trim();
+  if (!token) { todoistFeedback("请填写个人 API Token", true); return; }
+  $("todoistToken").value = "";
+  return todoistAction(async () => {
+    await api.todoistConnect(token);
+    todoistProjects = [];
+  }, "无法连接 Todoist，请检查 Token、网络及系统凭据存储后重试");
+};
+$("todoistDisconnect").onclick = () => {
+  if (!confirm("断开 Todoist 连接并清除本机任务缓存？不会删除 Todoist 中的任何任务。")) return;
+  return todoistAction(async () => { await api.todoistDisconnect(); todoistProjects = []; }, "无法断开 Todoist，请重试");
+};
+$("todoistRefresh").onclick = () => todoistAction(async () => {}, "无法刷新 Todoist 项目，请重试");
+$("todoistProject").onchange = () => {
+  const projectId = $("todoistProject").value;
+  return todoistAction(() => api.todoistSelect(projectId), "无法切换 Todoist 项目，请检查连接后重试");
+};
 function feedback(text, error = false) {
   $("feedback").textContent = text;
   $("feedback").classList.toggle("source-error", error);
@@ -27,6 +109,7 @@ function syncInputs() {
     if (el.type === "checkbox") el.checked = !!value;
     else el.value = value ?? "";
   });
+  renderTodoistSettings();
   $("opacityNumber").value = settings.backgroundOpacity;
   document.querySelector("[data-setting=startOnLogin]").disabled =
     !settings.startupSupported;
@@ -352,9 +435,11 @@ $("syncNow").onclick = async () => {
       true,
     );
     sourceStatuses = result.statuses;
+    const taskError = settings.todoistConnected && settings.todoistEnabled !== false && settings.todoistProjectId
+      ? (await api.todoistTasks(true).catch(() => ({ error: "Todoist 任务同步失败" }))).error : "";
     await refreshSources();
     feedback(
-      result.statuses.some((x) => x.error)
+      result.statuses.some((x) => x.error) || taskError
         ? "部分来源同步失败，缓存已保留"
         : "同步完成",
     );
@@ -402,6 +487,8 @@ document.querySelectorAll("[data-page]").forEach(
         );
       if (el.dataset.page === "accounts")
         refreshSources().catch((err) => feedback(errorText(err), true));
+      if (el.dataset.page === "events" && !todoistBusy)
+        refreshTodoistProjects();
       if (el.dataset.page === "window")
         api.getClickThrough().then((v) => ($("clickThrough").checked = v));
     }),
@@ -437,7 +524,14 @@ document.querySelectorAll("[data-setting]").forEach((el) => {
 api.onSettingsChanged(async (value) => {
   const old = settings;
   settings = { ...settings, ...value };
+  if (old.todoistAccountKey !== settings.todoistAccountKey) {
+    todoistGeneration++;
+    todoistProjects = [];
+    todoistMessage = "";
+    todoistMessageError = false;
+  }
   syncInputs();
+  if (old.todoistAccountKey !== settings.todoistAccountKey && !todoistBusy) await refreshTodoistProjects();
   if (JSON.stringify(old.sources) !== JSON.stringify(value.sources))
     await refreshSources().catch((err) => feedback(errorText(err), true));
 });

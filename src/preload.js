@@ -46,16 +46,13 @@ contextBridge.exposeInMainWorld("api", {
     ipcRenderer.invoke("calendar:getEvents", startISO, endISO, force),
   setCalendarView: (mode) => ipcRenderer.invoke("calendar:setView", mode),
 
-  todoLists: () => ipcRenderer.invoke("todo:lists"),
-  todoTasks: (listId, dateISO) =>
-    ipcRenderer.invoke("todo:tasks", listId, dateISO),
-  todoTasksDueRange: (listId, startISO, endISO) =>
-    ipcRenderer.invoke("todo:tasksDueRange", listId, startISO, endISO),
-  todoCreate: (listId, opts) => ipcRenderer.invoke("todo:create", listId, opts),
-  todoComplete: (listId, taskId) =>
-    ipcRenderer.invoke("todo:complete", listId, taskId),
-  todoDelete: (listId, taskId) =>
-    ipcRenderer.invoke("todo:delete", listId, taskId),
+  todoistConnect: (token) => ipcRenderer.invoke("todoist:connect", token),
+  todoistDisconnect: () => ipcRenderer.invoke("todoist:disconnect"),
+  todoistProjects: () => ipcRenderer.invoke("todoist:projects"),
+  todoistSelect: (projectId) => ipcRenderer.invoke("todoist:select", projectId),
+  todoistTasks: (force = false) => ipcRenderer.invoke("todoist:tasks", force),
+  todoistToggle: (projectId, id, completed, accountKey) =>
+    ipcRenderer.invoke("todoist:toggle", projectId, id, completed, accountKey),
 
   localEvents: (startISO, endISO) =>
     ipcRenderer.invoke("local:events", startISO, endISO),

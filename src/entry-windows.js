@@ -4,7 +4,7 @@ const store = require('./store');
 const { centeredEntryBounds } = require('./entry-bounds');
 
 // Each editor owns its record and write permissions in the main process.
-function setupEntryWindows({ getParent, getSettings, createOutlookTask, changed }) {
+function setupEntryWindows({ getParent, getSettings, todoist, changed }) {
   const sessions = new Map();
   let quitting = false;
   const desktopArea = () => screen.getDisplayMatching(getParent().getBounds()).workArea;
@@ -21,11 +21,21 @@ function setupEntryWindows({ getParent, getSettings, createOutlookTask, changed 
     const { kind, mode } = request;
     let item = null;
     const id = mode === 'view' ? request.id : null;
+    const settings = getSettings();
+    const remoteView = mode === 'view' && kind === 'task' && request.provider === 'todoist';
+    const remoteCreate = mode === 'create' && kind === 'task' && settings.defaultTaskTarget === 'todoist';
+    const target = remoteView || remoteCreate ? 'todoist' : 'local';
+    const projectId = target === 'todoist' ? settings.todoistProjectId : null;
+    const accountKey = target === 'todoist' ? settings.todoistAccountKey : null;
+    if (target === 'todoist' && (!accountKey || !projectId || !settings.todoistConnected))
+      throw new Error('请先连接 Todoist 并选择项目');
+    if (remoteView && (!id || request.projectId !== projectId || request.accountKey !== accountKey))
+      throw new Error('Todoist 项目或账户已变更，请刷新后重试');
     if (id) {
-      item = lookup(kind, id);
+      item = remoteView ? todoist.lookup(projectId, id, accountKey) : lookup(kind, id);
       if (!item) throw new Error('记录已被删除，请刷新日历');
       for (const session of sessions.values()) {
-        if (session.kind === kind && session.id === id) {
+        if (session.kind === kind && session.id === id && session.target === target && session.projectId === projectId && session.accountKey === accountKey) {
           if (session.window.isMinimized()) session.window.restore();
           const { x, y, width, height, minWidth, minHeight } = centeredEntryBounds(desktopArea(), session.window.getBounds());
           session.window.setMinimumSize(minWidth, minHeight);
@@ -39,9 +49,7 @@ function setupEntryWindows({ getParent, getSettings, createOutlookTask, changed 
       if (!request.item || typeof request.item.subject !== 'string') throw new Error('记录无效');
       item = request.item;
     }
-    const settings = getSettings();
-    const target = mode === 'create' && kind === 'task' && settings.defaultTaskTarget === 'outlook' ? 'outlook' : 'local';
-    const readonly = mode === 'view' && !id;
+    const readonly = mode === 'view' && (!id || (remoteView && item.status === 'completed'));
     const popup = new BrowserWindow({
       ...centeredEntryBounds(desktopArea()),
       parent: getParent(), modal: false, show: false,
@@ -51,7 +59,7 @@ function setupEntryWindows({ getParent, getSettings, createOutlookTask, changed 
       title: mode === 'create' ? (kind === 'event' ? '新增日程' : '新增任务') : '记录详情',
       webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: false },
     });
-    const session = { window: popup, kind, mode, id, item, target, readonly, date: /^\d{4}-\d{2}-\d{2}$/.test(request.date) ? request.date : null, dirty: false, saving: false, prompting: false };
+    const session = { window: popup, kind, mode, id, item, target, projectId, accountKey, readonly, date: /^\d{4}-\d{2}-\d{2}$/.test(request.date) ? request.date : null, dirty: false, saving: false, prompting: false };
     const senderId = popup.webContents.id;
     sessions.set(senderId, session);
     popup.once('ready-to-show', () => { popup.show(); popup.focus(); });
@@ -94,14 +102,14 @@ function setupEntryWindows({ getParent, getSettings, createOutlookTask, changed 
     if (values.subject.length > 500 || typeof values.notes !== 'string' || values.notes.length > 10000) throw new Error('标题或备注过长');
     const fields = session.kind === 'event' ? ['subject', 'notes', 'start', 'end', 'isAllDay', 'location'] : ['subject', 'notes', 'dueDateTime', 'importance', 'status'];
     const patch = Object.fromEntries(fields.map((key) => [key, values[key]]));
-    if (session.id && JSON.stringify(lookup(session.kind, session.id)) !== JSON.stringify(session.item))
+    if (session.id && session.target !== 'todoist' && JSON.stringify(lookup(session.kind, session.id)) !== JSON.stringify(session.item))
       throw new Error('记录已被修改或删除，请关闭窗口并重新打开');
     session.saving = true;
     try {
       let saved;
-      if (session.target === 'outlook') {
+      if (session.target === 'todoist') {
         if (patch.dueDateTime !== null && !Number.isFinite(Date.parse(patch.dueDateTime))) throw new Error('截止日期无效');
-        saved = await createOutlookTask(patch);
+        saved = await todoist.save(session.projectId, session.accountKey, session.id, patch, session.item);
       } else if (session.kind === 'event') {
         saved = session.id ? store.updateLocalEvent(session.id, patch) : store.addLocalEvent(patch);
       } else {

@@ -51,3 +51,18 @@ test("settings reject invalid values, unknown properties and unsafe styling", ()
   ])
     assert.throws(() => validatePatch(patch));
 });
+
+test("old Outlook task preference falls back to local without disconnecting calendars", () => {
+  const source = { type: "graph", accountId: "existing", calendarId: "calendar" };
+  const migrated = normalize({ defaultTaskTarget: "outlook", todoEnabled: true, todoListId: "ms-only", sources: [source] });
+  assert.equal(migrated.defaultTaskTarget, "local");
+  assert.deepEqual(migrated.sources, [source]);
+  assert.ok(!Object.hasOwn(migrated, "todoEnabled"));
+  assert.ok(!Object.hasOwn(migrated, "todoListId"));
+  assert.deepEqual(validatePatch({ defaultTaskTarget: "todoist", todoistEnabled: false }), {
+    defaultTaskTarget: "todoist", todoistEnabled: false,
+  });
+  for (const patch of [{ defaultTaskTarget: "outlook" }, { todoistToken: "test" }, { todoistAccountKey: "test" }]) {
+    assert.throws(() => validatePatch(patch));
+  }
+});

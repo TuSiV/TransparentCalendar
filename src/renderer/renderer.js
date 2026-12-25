@@ -12,8 +12,8 @@ const state = {
   authed: false,
   icsMode: false,
   todoEnabled: false,
-  todoLists: [],
-  todoListId: "",
+  todoistProjectId: "",
+  taskError: "",
   weekStart: 1, // 0=周日, 1=周一
   calendarView: "month",
   showCompleted: false,
@@ -25,6 +25,13 @@ function dateKey(d) {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(
     d.getDate(),
   ).padStart(2, "0")}`;
+}
+
+function dueKey(value) {
+  if (!value) return null;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? dateKey(date) : null;
 }
 
 function fmtTime(iso) {
@@ -93,7 +100,7 @@ function renderGrid() {
     const evts = state.events.get(key) || [];
     const tsks = state.tasks.get(key) || [];
     const hasEvt = evts.length > 0;
-    const hasTodo = tsks.filter((t) => t.status !== "completed").length > 0;
+    const hasTodo = tsks.some((t) => t.dueDateTime && t.status !== "completed");
 
     let dots = "";
     if (hasEvt || hasTodo) {
@@ -228,138 +235,68 @@ function esc(s) {
 
 function renderTodoPanel() {
   $("todoPanel").classList.remove("hidden");
-
-  const todayKey = state.selectedKey;
-  const todayTasks = state.tasks.get(todayKey) || [];
+  const todayTasks = state.tasks.get(state.selectedKey) || [];
   const incomplete = todayTasks.filter((t) => t.status !== "completed");
   const completed = todayTasks.filter((t) => t.status === "completed");
-
   $("todoLabel").textContent = `待办任务 (${incomplete.length})`;
-
-  const items = [];
-
-  // 未完成任务
-  for (const t of incomplete) {
-    const due = t.dueDateTime
-      ? new Date(t.dueDateTime.dateTime || t.dueDateTime).toLocaleDateString(
-          "zh-CN",
-          { month: "numeric", day: "numeric" },
-        )
-      : "无截止日";
-    const localCls = t.local ? " local" : "";
-    const delBtn = t.local
-      ? `<button type="button" class="del-btn" data-local-task="${t.id}" title="删除" aria-label="删除">&#x2715;</button>`
+  $("todoLabel").title = state.taskError || "无截止日的任务显示在今天，不产生日期标记";
+  const visible = state.showCompleted ? [...incomplete, ...completed] : incomplete;
+  const items = visible.map((t, index) => {
+    const done = t.status === "completed";
+    const key = dueKey(t.dueDateTime);
+    const due = key ? `${Number(key.slice(5, 7))}/${Number(key.slice(8))}` : "无截止日";
+    const remote = t.provider === "todoist";
+    const delBtn = t.local && !done
+      ? `<button type="button" class="del-btn" data-local-task="${esc(t.id)}" title="删除" aria-label="删除">&#x2715;</button>`
       : "";
-    items.push(`<li class="event task${localCls}" data-task-id="${t.id}" data-local-task="${t.local ? esc(t.id) : ""}" tabindex="0">
-      <button type="button" class="checkbox" data-action="toggle" aria-label="完成任务"></button>
+    return `<li class="event task${done ? " done" : ""}${t.local ? " local" : ""}" data-task-id="${esc(t.id)}" data-local-task="${t.local ? esc(t.id) : ""}" data-task-index="${index}" tabindex="0">
+      <button type="button" class="checkbox${done ? " done-box" : ""}" data-action="toggle" aria-label="${done ? "恢复未完成" : "完成任务"}" ${remote && state.taskError ? "disabled" : ""}>${done ? "&#x2713;" : ""}</button>
       <span class="bar"></span>
-      <span class="subj">${esc(t.subject)}</span>
+      <span class="subj">${esc(t.subject)}${remote ? '<small class="source-label">Todoist</small>' : ""}</span>
       <span class="time">${due}</span>${delBtn}
-    </li>`);
-  }
+    </li>`;
+  });
+  if (state.taskError) items.unshift(`<li class="empty" title="${esc(state.taskError)}">${esc(state.taskError)}</li>`);
+  $("todoList").innerHTML = items.length ? items.join("") : '<li class="empty">无任务</li>';
 
-  // 已完成任务（仅在开启时显示）
-  if (state.showCompleted) {
-    for (const t of completed) {
-      const due = t.dueDateTime
-        ? new Date(t.dueDateTime.dateTime || t.dueDateTime).toLocaleDateString(
-            "zh-CN",
-            { month: "numeric", day: "numeric" },
-          )
-        : "无截止日";
-      const localCls = t.local ? " local" : "";
-      items.push(`<li class="event task done${localCls}" data-task-id="${t.id}" data-local-task="${t.local ? esc(t.id) : ""}" tabindex="0">
-        <button type="button" class="checkbox done-box" aria-label="恢复未完成" ${t.local ? "" : "disabled"}>&#x2713;</button>
-        <span class="bar"></span>
-        <span class="subj">${esc(t.subject)}</span>
-        <span class="time">${due}</span>
-      </li>`);
-    }
-  }
-
-  if (!items.length) {
-    $("todoList").innerHTML = '<li class="empty">无任务</li>';
-  } else {
-    $("todoList").innerHTML = items.join("");
-  }
-
-  $("todoList")
-    .querySelectorAll(".task")
-    .forEach((el) => {
-      const task = todayTasks.find((t) => t.id === el.dataset.taskId);
-      if (!task) return;
-      el.addEventListener("click", () => openLocalDetail("task", task, el));
-      el.addEventListener("keydown", (e) => {
-        if (e.target === el && (e.key === "Enter" || e.key === " ")) {
-          e.preventDefault();
-          openLocalDetail("task", task, el);
-        }
-      });
+  $("todoList").querySelectorAll(".task").forEach((el) => {
+    const task = visible[Number(el.dataset.taskIndex)];
+    const open = () => openLocalDetail("task", task);
+    el.addEventListener("click", open);
+    el.addEventListener("keydown", (e) => {
+      if (e.target === el && (e.key === "Enter" || e.key === " ")) {
+        e.preventDefault();
+        open();
+      }
     });
-  $("todoList")
-    .querySelectorAll(".done-box")
-    .forEach((el) =>
-      el.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        const id = el.closest(".task").dataset.localTask;
-        if (id) {
-          await api.localTaskUpdate(id, { status: "notStarted" });
-          await loadMonth();
-        }
-      }),
-    );
-
-  // 未完成任务的复选框
-  $("todoList")
-    .querySelectorAll('.checkbox[data-action="toggle"]')
-    .forEach((el) =>
-      el.addEventListener("click", (e) => {
-        e.stopPropagation();
-        const li = el.closest(".event");
-        handleToggleTask(li.dataset.taskId, li.dataset.localTask);
-      }),
-    );
-
-  // 删除按钮
-  $("todoList")
-    .querySelectorAll(".del-btn[data-local-task]")
-    .forEach((el) =>
-      el.addEventListener("click", async (e) => {
-        e.stopPropagation();
-        if (!confirm("删除此本地任务？")) return;
-        await api.localTaskDelete(el.dataset.localTask);
-        await loadMonth();
-      }),
-    );
+    el.querySelector('[data-action="toggle"]').addEventListener("click", async (e) => {
+      e.stopPropagation();
+      const button = e.currentTarget;
+      button.disabled = true;
+      try { await handleToggleTask(task); }
+      finally { button.disabled = false; }
+    });
+    el.querySelector(".del-btn")?.addEventListener("click", async (e) => {
+      e.stopPropagation();
+      if (!confirm("删除此本地任务？")) return;
+      await api.localTaskDelete(task.id);
+      await loadMonth();
+    });
+  });
 }
 
-async function handleToggleTask(taskId, localTaskId) {
-  // 找到任务
-  let task = null;
-  let taskDateKey = null;
-  for (const [key, list] of state.tasks) {
-    const found = list.find((t) => t.id === taskId);
-    if (found) {
-      task = found;
-      taskDateKey = key;
-      break;
-    }
-  }
-  if (!task) return;
-
+async function handleToggleTask(task) {
+  const complete = task.status !== "completed";
   try {
-    if (task.status === "completed") {
-      return;
-    }
-    if (localTaskId) {
-      await api.localTaskComplete(localTaskId);
-    } else {
-      if (!state.todoListId) return;
-      await api.todoComplete(state.todoListId, taskId);
-    }
+    if (task.local) {
+      if (complete) await api.localTaskComplete(task.id);
+      else await api.localTaskUpdate(task.id, { status: "notStarted" });
+    } else if (task.provider === "todoist") {
+      await api.todoistToggle(task.projectId, task.id, complete, task.accountKey);
+    } else return;
     await loadMonth();
-  } catch (err) {
-    setStatus("完成任务失败，请重试");
+  } catch {
+    setStatus(complete ? "完成任务失败，请检查连接后重试" : "恢复任务失败，请检查连接后重试");
   }
 }
 
@@ -408,25 +345,24 @@ async function loadMonth(force = false) {
         : await api.localEvents(startISO, endISO);
     for (const e of localEvts) addEventDays(nextEvents, e, start, end);
 
-    // 拉 Outlook Todo 任务（需要登录）
-    if (state.todoEnabled && state.todoListId) {
-      const tasks = await api
-        .todoTasksDueRange(state.todoListId, startISO, endISO)
-        .catch((err) => {
-          syncErrors.push("任务同步失败：" + err.message);
-          return [];
-        });
-      for (const t of tasks) {
-        if (!t.dueDateTime) {
-          const key = dateKey(new Date());
-          if (!nextTasks.has(key)) nextTasks.set(key, []);
-          nextTasks.get(key).push(t);
-          continue;
-        }
-        const dt = new Date(t.dueDateTime.dateTime + "Z");
-        const key = dateKey(dt);
+    // Todoist returns all active tasks in the selected project, with cached completed tasks if available.
+    // Filter locally by calendar date; date-only values must not shift in western time zones.
+    let taskError = "";
+    if (state.todoEnabled && state.todoistProjectId) {
+      const projectId = state.todoistProjectId;
+      const accountKey = userSettings.todoistAccountKey;
+      const result = await api.todoistTasks(force === true).catch(() => ({
+        tasks: [...state.tasks.values()].flat().filter((t) => t.provider === "todoist" && t.projectId === projectId && t.accountKey === accountKey),
+        error: "Todoist 任务同步失败，请检查连接",
+      }));
+      taskError = result.error || "";
+      if (taskError) syncErrors.push(taskError);
+      for (const t of result.tasks || []) {
+        if (t.projectId !== projectId) continue;
+        const key = t.dueDateTime ? dueKey(t.dueDateTime) : dateKey(new Date());
+        if (!key || (t.dueDateTime && (key < dateKey(start) || key > dateKey(end)))) continue;
         if (!nextTasks.has(key)) nextTasks.set(key, []);
-        nextTasks.get(key).push(t);
+        nextTasks.get(key).push({ ...t, accountKey });
       }
     }
 
@@ -451,6 +387,7 @@ async function loadMonth(force = false) {
     if (sequence !== loadSequence) return;
     state.events = nextEvents;
     state.tasks = nextTasks;
+    state.taskError = taskError;
     $("statusText").title = sourceStatuses
       .map(
         (s) =>
@@ -467,7 +404,9 @@ async function loadMonth(force = false) {
           ? sourceStatuses.some((s) => s.paused) || !userSettings.autoSync
             ? "缓存已加载 · 自动更新已暂停"
             : "日历已加载"
-          : "本地模式",
+          : state.todoEnabled && state.todoistProjectId
+            ? !userSettings.autoSync ? "任务缓存已加载 · 自动更新已暂停" : "Todoist 任务已加载"
+            : "本地模式",
     );
   } catch (err) {
     if (sequence !== loadSequence) return;
@@ -475,7 +414,6 @@ async function loadMonth(force = false) {
       "同步失败：" +
         err.message.replace("Error invoking remote method", "").slice(0, 60),
     );
-    if (/未登录|token|401|403/i.test(err.message)) await refreshAuth();
   }
 
   renderGrid();
@@ -492,21 +430,10 @@ function setStatus(t) {
 async function refreshAuth() {
   const s = await api.getStatus();
   state.authed = s.authed;
-  state.todoEnabled = !!s.graph && userSettings.todoEnabled !== false;
-  state.todoListId = "";
-  $("authDot").classList.toggle("on", s.authed);
-  $("authDot").title = s.authed ? "已配置外部日历" : "本地模式";
-  if (state.todoEnabled) {
-    try {
-      state.todoLists = await api.todoLists();
-      const def =
-        state.todoLists.find((l) => l.wellknownName === "tasks") ||
-        state.todoLists[0];
-      state.todoListId = def?.id || "";
-    } catch {
-      state.todoEnabled = false;
-    }
-  }
+  state.todoEnabled = !!userSettings.todoistConnected && userSettings.todoistEnabled !== false;
+  state.todoistProjectId = userSettings.todoistProjectId || "";
+  $("authDot").classList.toggle("on", s.authed || state.todoEnabled);
+  $("authDot").title = [s.authed ? "已配置外部日历" : "", state.todoEnabled ? "已连接 Todoist" : ""].filter(Boolean).join(" · ") || "本地模式";
   return s;
 }
 function addEventDays(map, event, start, end) {
@@ -543,13 +470,24 @@ async function setupSettings() {
       "weekStart",
       "showLocalEvents",
       "showLocalTasks",
-      "todoEnabled",
+      "todoistConnected",
+      "todoistAccountKey",
+      "todoistProjectId",
+      "todoistEnabled",
       "autoSync",
       "syncMinutes",
     ].some((k) => JSON.stringify(old[k]) !== JSON.stringify(value[k]));
     state.weekStart = userSettings.weekStart;
     renderWeekRow();
     if (dataChanged) {
+      // Invalidate in-flight requests immediately; never show old project data after a switch.
+      ++loadSequence;
+      if (["todoistConnected", "todoistAccountKey", "todoistProjectId", "todoistEnabled"].some((k) => old[k] !== userSettings[k])) {
+        state.tasks = new Map([...state.tasks].map(([key, list]) => [key, list.filter((t) => t.local)]));
+        state.taskError = "";
+        renderGrid();
+        renderTodoPanel();
+      }
       clearTimeout(changeTimer);
       changeTimer = setTimeout(async () => {
         await refreshAuth();
@@ -574,7 +512,7 @@ function openNewEntry(kind, date = state.selectedKey) {
   api.openEntry({ kind, mode: 'create', date }).catch((error) => setStatus(error.message));
 }
 function openLocalDetail(kind, item) {
-  api.openEntry({ kind, mode: 'view', ...(item.local ? { id: item.id } : { item }) }).catch((error) => setStatus(error.message));
+  api.openEntry({ kind, mode: 'view', ...(item.local ? { id: item.id } : item.provider === 'todoist' ? { id: item.id, provider: 'todoist', projectId: item.projectId, accountKey: item.accountKey } : { item }) }).catch((error) => setStatus(error.message));
 }
 function setupTodoPanel() {
   $('btnToggleDone').addEventListener('click', () => {
@@ -588,13 +526,13 @@ function setupAddEvent() {
   $('btnAddEvent').addEventListener('click', () => openNewEntry('event'));
   api.onEntriesChanged(async ({ kind, item }) => {
     const value = kind === 'event' ? item.start : item.dueDateTime?.dateTime || item.dueDateTime;
-    if (value) {
-      const date = new Date(value);
+    if (value || kind === 'task') {
+      const date = value ? new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? value + "T00:00:00" : value) : new Date();
       state.selectedKey = dateKey(date);
       state.view = new Date(date.getFullYear(), date.getMonth(), state.calendarView === 'week' ? date.getDate() : 1);
     }
     await loadMonth(true);
-    setStatus('已保存');
+    if (!state.taskError && !sourceStatuses.some((s) => s.error)) setStatus('已保存');
   });
 }
 

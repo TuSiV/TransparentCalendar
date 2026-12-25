@@ -6,7 +6,6 @@ const { PublicClientApplication } = require("@azure/msal-node");
 const SCOPES = [
   "User.Read",
   "Calendars.Read",
-  "Tasks.ReadWrite",
   "offline_access",
 ];
 
@@ -80,7 +79,7 @@ async function getToken(clientId, account) {
   const client = getClient(clientId);
   const result = await client.acquireTokenSilent({
     account,
-    scopes: ["User.Read", "Calendars.Read", "Tasks.ReadWrite"],
+    scopes: ["User.Read", "Calendars.Read"],
   });
   return result.accessToken;
 }

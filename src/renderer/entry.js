@@ -4,6 +4,8 @@ let editing = false;
 let saving = false;
 let baseline;
 function localDate(value) {
+  if (!value) return '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) return value;
   const date = new Date(value);
   if (!Number.isFinite(date.getTime())) return '';
   const pad = (n) => String(n).padStart(2, '0');
@@ -60,7 +62,13 @@ async function save(event) {
       if (end < start || (allDay && end <= start)) throw new Error('结束时间不能早于开始时间，全天日程至少一天');
       Object.assign(values, { start: start.toISOString(), end: end.toISOString(), isAllDay: allDay, location: $('detailLocation').value.trim() });
     } else {
-      Object.assign(values, { dueDateTime: $('detailDue').value ? `${$('detailDue').value}T23:59:00` : null, importance: $('detailImportance').value, status: $('detailStatus').value });
+      const due = $('detailDue').value;
+      const remote = entry.target === 'todoist';
+      const oldDue = entry.item?.dueDateTime || null;
+      const dueDateTime = remote
+        ? (entry.item && (entry.item.recurring || due === localDate(oldDue)) ? oldDue : due || null)
+        : due ? `${due}T23:59:00` : null;
+      Object.assign(values, { dueDateTime, importance: $('detailImportance').value, status: $('detailStatus').value });
     }
     saving = true;
     $('btnDetailSave').disabled = true;
@@ -93,10 +101,16 @@ async function init() {
   $('detailImportance').value = item.importance || 'normal';
   $('detailStatus').value = item.status || 'notStarted';
   configureDates();
-  const remoteCreate = entry.mode === 'create' && entry.target === 'outlook';
-  $('entrySource').textContent = entry.readonly ? `${item.sourceName || '外部记录'} · 只读，请在原应用中修改` : remoteCreate ? '保存到 Microsoft To Do · 标题与截止日期' : '保存到本机 · 无需登录';
-  for (const id of ['detailImportance', 'detailStatus', 'detailNotes']) $(id).closest('label').classList.toggle('hidden', remoteCreate);
+  const remote = entry.target === 'todoist';
+  $('entrySource').textContent = entry.readonly
+    ? (item.provider === 'todoist' ? 'Todoist · 已完成任务须先恢复未完成再编辑' : `${item.sourceName || '外部记录'} · 只读，请在原应用中修改`)
+    : remote
+      ? '保存到 Todoist' + (item.recurring ? ' · 重复任务的截止日期请在 Todoist 修改' : '')
+      : '保存到本机 · 无需登录';
+  for (const id of ['detailImportance', 'detailStatus']) $(id).closest('label').classList.toggle('hidden', remote);
+  if (remote && item.recurring) $('detailDue').disabled = true;
   $('btnDetailExternal').classList.toggle('hidden', !item.webLink);
+  if (item.provider === 'todoist') $('btnDetailExternal').textContent = '在 Todoist 中打开';
   $('btnDetailExternal').onclick = () => api.openEventLink(item.webLink).catch(showError);
   $('btnDetailEdit').onclick = () => setEditing(true);
   $('btnDetailClose').onclick = () => api.closeEntry().catch(showError);

@@ -5,6 +5,7 @@ const {
   Menu,
   ipcMain,
   nativeImage,
+  safeStorage,
   screen,
   globalShortcut,
   shell,
@@ -16,6 +17,9 @@ const graph = require("./graph");
 const ics = require("./ics");
 const todo = require("./todo");
 const store = require("./store");
+const { createTodoistService } = require("./todoist-service");
+const todoist = createTodoistService({ api: todo, safeStorage, dir: () => app.getPath("userData") });
+
 const startup = require("./startup");
 const preferences = require("./preferences");
 const sources = require("./sources");
@@ -72,6 +76,11 @@ function saveSettings(patch) {
   delete s.icsUrl;
   fs.mkdirSync(path.dirname(settingsPath()), { recursive: true });
   fs.writeFileSync(settingsPath(), JSON.stringify(s, null, 2));
+  return announceSettings(s);
+}
+
+function announceSettings(stored = loadSettings()) {
+  const s = { ...stored, ...todoist.state() };
   entryWindows.broadcastSettings(s);
   for (const window of [win, settingsWin])
     if (window && !window.isDestroyed())
@@ -243,6 +252,7 @@ app.on("window-all-closed", () => {
 
 ipcMain.handle("settings:get", () => ({
   ...loadSettings(),
+  ...todoist.state(),
   ...startup.getStartupSettings(),
 }));
 
@@ -306,6 +316,8 @@ ipcMain.handle("settings:save", (_e, patch) => {
     loadSettings().sources.some((x) => x.type === "graph")
   )
     throw new Error("更换 Client ID 前请先断开 Microsoft 账户");
+  if (valid.defaultTaskTarget === "todoist" && !todoist.state().todoistConnected)
+    throw new Error("请先连接 Todoist");
   if (Object.hasOwn(valid, "shortcut")) registerShortcut(valid.shortcut);
   if (Object.hasOwn(valid, "startOnLogin"))
     startup.setStartupEnabled(valid.startOnLogin);
@@ -624,15 +636,11 @@ ipcMain.handle("sources:test", async (_e, url) => {
 });
 ipcMain.handle("calendar:openEventLink", (_e, value) => {
   const url = new URL(value);
-  if (
-    url.protocol !== "https:" ||
-    ![
-      "outlook.live.com",
-      "outlook.office.com",
-      "outlook.office365.com",
-    ].includes(url.hostname)
-  )
-    throw new Error("日历链接无效");
+  const outlook = ["outlook.live.com", "outlook.office.com", "outlook.office365.com"].includes(url.hostname);
+  const todoistTask = url.hostname === "app.todoist.com" && /^\/app\/task\/[A-Za-z0-9_-]+$/.test(url.pathname)
+    && !url.search && !url.hash;
+  if (url.protocol !== "https:" || url.username || url.password || url.port || (!outlook && !todoistTask))
+    throw new Error("日历或任务链接无效");
   return shell.openExternal(url.href);
 });
 ipcMain.handle("app:info", () => ({ version: app.getVersion() }));
@@ -650,50 +658,43 @@ ipcMain.handle("app:openLink", (_e, url) => {
   throw new Error("链接无效");
 });
 
-/* ---------------- Todo IPC ---------------- */
+/* ---------------- Todoist IPC ---------------- */
 
-async function getTodoToken() {
-  const s = loadSettings();
-  if (!s.clientId) throw new Error("未配置 Client ID");
-  const acc = await auth.getSignedInAccount(s.clientId);
-  if (!acc) throw new Error("未登录");
-  return auth.getToken(s.clientId, acc);
+function requireWindow(event, window) {
+  if (!window || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame)
+    throw new Error("请从对应的日历窗口操作");
 }
 
-ipcMain.handle("todo:lists", async () => {
-  const token = await getTodoToken();
-  return todo.getLists(token);
+ipcMain.handle("todoist:connect", async (event, token) => {
+  requireWindow(event, settingsWin);
+  await todoist.connect(token);
+  return saveSettings({ todoistEnabled: true });
 });
-
-ipcMain.handle("todo:tasks", async (_e, listId, dateISO) => {
-  const token = await getTodoToken();
-  const date = dateISO ? new Date(dateISO) : null;
-  return todo.getTasks(token, listId, date);
+ipcMain.handle("todoist:disconnect", async (event) => {
+  requireWindow(event, settingsWin);
+  await todoist.disconnect();
+  return saveSettings({ defaultTaskTarget: "local" });
 });
-
-ipcMain.handle("todo:tasksDueRange", async (_e, listId, startISO, endISO) => {
-  const token = await getTodoToken();
-  return todo.getTasksDueInRange(
-    token,
-    listId,
-    new Date(startISO),
-    new Date(endISO),
-  );
+ipcMain.handle("todoist:projects", (event) => {
+  requireWindow(event, settingsWin);
+  return todoist.projects();
 });
-
-ipcMain.handle("todo:create", async (_e, listId, opts) => {
-  const token = await getTodoToken();
-  return todo.createTask(token, listId, opts);
+ipcMain.handle("todoist:select", async (event, projectId) => {
+  requireWindow(event, settingsWin);
+  await todoist.select(projectId);
+  return announceSettings();
 });
-
-ipcMain.handle("todo:complete", async (_e, listId, taskId) => {
-  const token = await getTodoToken();
-  return todo.completeTask(token, listId, taskId);
+ipcMain.handle("todoist:tasks", (event, force) => {
+  requireWindow(event, event.sender === settingsWin?.webContents ? settingsWin : win);
+  const s = loadSettings();
+  if (!s.todoistEnabled || !todoist.state().todoistConnected) return { tasks: [] };
+  return todoist.tasks(force === true, s.autoSync ? s.syncMinutes * 60000 : Infinity);
 });
-
-ipcMain.handle("todo:delete", async (_e, listId, taskId) => {
-  const token = await getTodoToken();
-  return todo.deleteTask(token, listId, taskId);
+ipcMain.handle("todoist:toggle", (event, projectId, id, completed, accountKey) => {
+  requireWindow(event, win);
+  if (typeof completed !== "boolean" || !accountKey || accountKey !== todoist.state().todoistAccountKey)
+    throw new Error("Todoist 连接已变更，请刷新后重试");
+  return todoist.toggle(projectId, id, completed, accountKey);
 });
 
 /* ---------------- Local Store IPC ---------------- */
@@ -719,17 +720,8 @@ ipcMain.handle("local:task:delete", (_e, id) => store.deleteLocalTask(id));
 
 const entryWindows = setupEntryWindows({
   getParent: () => win,
-  getSettings: loadSettings,
-  async createOutlookTask(values) {
-    const token = await getTodoToken();
-    const lists = await todo.getLists(token);
-    const list = lists.find((item) => item.wellknownName === 'tasks') || lists[0];
-    if (!list) throw new Error('请先在 Microsoft To Do 中创建任务列表');
-    return todo.createTask(token, list.id, {
-      subject: values.subject,
-      dueDateTime: values.dueDateTime ? { dateTime: new Date(values.dueDateTime).toISOString().replace(/Z$/, ''), timeZone: 'UTC' } : null,
-    });
-  },
+  getSettings: () => ({ ...loadSettings(), ...todoist.state() }),
+  todoist,
   changed(value) {
     if (win && !win.isDestroyed()) win.webContents.send('entry:changed', value);
   },

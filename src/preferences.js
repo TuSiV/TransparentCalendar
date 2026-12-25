@@ -12,7 +12,7 @@ const DEFAULTS = {
   syncMinutes: 10,
   showLocalEvents: true,
   showLocalTasks: true,
-  todoEnabled: true,
+  todoistEnabled: true,
   shortcut: "CommandOrControl+Alt+C",
   closeBehavior: "hide",
   defaultTaskTarget: "local",
@@ -39,6 +39,12 @@ function normalize(raw = {}) {
           },
         ]
       : [];
+  // Outlook tasks and Todoist use unrelated accounts and project identifiers.
+  // Never change a previously selected remote write target into another provider.
+  if (!["local", "todoist"].includes(s.defaultTaskTarget)) s.defaultTaskTarget = "local";
+  delete s.todoEnabled;
+  delete s.todoListId;
+  delete s.todoLists;
   return s;
 }
 function validatePatch(patch) {
@@ -53,7 +59,7 @@ function validatePatch(patch) {
     fontScale: [1, 1.15, 1.3],
     syncMinutes: [5, 10, 15, 30, 60],
     closeBehavior: ["hide", "quit"],
-    defaultTaskTarget: ["local", "outlook"],
+    defaultTaskTarget: ["local", "todoist"],
   };
   for (const [k, v] of Object.entries(patch)) {
     if (k in choices) {
@@ -65,7 +71,7 @@ function validatePatch(patch) {
         "autoSync",
         "showLocalEvents",
         "showLocalTasks",
-        "todoEnabled",
+        "todoistEnabled",
         "startOnLogin",
       ].includes(k)
     ) {

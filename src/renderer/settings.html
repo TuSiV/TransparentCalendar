@@ -147,17 +147,33 @@
               data-setting="showLocalTasks"
               type="checkbox" /></label
           ><label class="setting-row"
-            >显示 Microsoft To Do<input
-              data-setting="todoEnabled"
+            >显示 Todoist<input
+              data-setting="todoistEnabled"
               type="checkbox" /></label
           ><label class="setting-row"
             >新建任务保存到<select data-setting="defaultTaskTarget">
               <option value="local">本地</option>
-              <option value="outlook">Microsoft To Do</option>
+              <option value="todoist">Todoist</option>
             </select></label
           >
         </div>
-        <p class="hint">月／周视图会记住上次选择。已完成任务可在主界面展开。</p>
+        <div class="setting-card">
+          <h2>Todoist 任务</h2>
+          <p id="todoistStatus" class="hint" role="status">尚未连接</p>
+          <label class="field">
+            <span>个人 API Token</span>
+            <input id="todoistToken" type="password" autocomplete="off" maxlength="256" placeholder="粘贴 Todoist API Token" />
+          </label>
+          <p class="hint">在 Todoist 设置 → 集成 → 开发者中获取个人 API Token。Token 仅用于此设备与 Todoist 连接，保存后不会再次显示。</p>
+          <div class="toolbar">
+            <button id="todoistConnect" type="button" class="primary-btn">连接 Todoist</button>
+            <button id="todoistRefresh" type="button" class="text-btn">刷新项目</button>
+            <button id="todoistDisconnect" type="button" class="text-btn">断开连接</button>
+          </div>
+          <label class="setting-row">同步任务项目<select id="todoistProject"><option value="">尚未选择</option></select></label>
+          <p class="hint">仅同步选中的项目。无截止日任务显示在今天，不产生日期标记。已完成的本地任务及此应用保留的 Todoist 已完成任务可在主界面展开。</p>
+        </div>
+        <p class="hint">月／周视图会记住上次选择。</p>
       </section>
       <section id="window" class="page hidden">
         <p class="eyebrow">WINDOW</p>
