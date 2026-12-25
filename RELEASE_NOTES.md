@@ -1,12 +1,16 @@
-# TransparentCalendar 1.2.2
+# TransparentCalendar 1.2.3
 
-- 新增日程、任务，以及查看详情、编辑本地记录，统一使用独立弹窗。
-- 弹窗在主日历所在屏幕的可用桌面区域居中，多显示器与小屏幕均适配。
-- 弹窗不透明、可调整大小，不受主日历透明度和鼠标穿透影响；主日历仍可切换日期和使用添加按钮。
-- 新增默认带入选中日期；支持全天日程、地点、备注，以及本地任务的截止日、优先级和状态。
-- 保存成功自动关闭弹窗并刷新主日历；保存失败保留输入，显示错误。
-- 关闭未保存修改时，可选择保存、放弃或取消；支持 Ctrl + S 保存、Esc 关闭。
-- 外部日历和任务详情保持只读；Microsoft To Do 新建任务仍按设置保存标题与截止日期。
-- 防止已被删除或修改的本地记录被旧弹窗覆盖。
+## Todoist 任务接入
 
-保留 1.2.1 的交互穿透修复，以及主题、多日历、窗口尺寸记忆等功能。
+- 以 Todoist API v1 替换 Microsoft To Do：在设置 → 日程与任务中连接个人 API Token，并选择同步项目（包括收件箱）。
+- 支持在日历中查看、创建、编辑、完成任务，并恢复本应用近期记录的普通已完成任务；无截止日任务显示在今天，不产生日期标记。
+- 保留循环任务规则和原始截止时间；修改循环规则请使用 Todoist 本身。
+- 使用系统凭据保护加密保存 Token；同步失败保留上次缓存并显示连接状态。
+- 旧 Microsoft To Do 新建任务目标回退至本地；不迁移或删除任何远程任务。Outlook 日历、ICS 和本地记录不受影响。
+- 更新 Microsoft 授权范围、中英文使用说明和自动化回归测试。
+
+## Release
+
+The Todoist integration replaces Microsoft To Do while retaining Outlook calendars, ICS and local tasks. It adds project selection, task creation, editing, completion, reopening of recent app-recorded ordinary completions, encrypted credentials and offline caching. Existing Microsoft To Do tasks remain untouched.
+
+This release uses a new version number and never overwrites an existing release or tag.
