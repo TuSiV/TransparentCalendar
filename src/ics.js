@@ -28,8 +28,8 @@ async function getEvents(rawUrl, start, end) {
 
   const comp = new ICAL.Component(ICAL.parse(text));
   if (comp.name !== "vcalendar") throw new Error("内容不是有效的日历");
-  const winStart = ICAL.Time.fromJSDate(new Date(start), true);
-  const winEnd = ICAL.Time.fromJSDate(new Date(end), true);
+  const winStart = new Date(start).getTime();
+  const winEnd = new Date(end).getTime();
   for (const zone of comp.getAllSubcomponents("vtimezone")) {
     const id = zone.getFirstPropertyValue("tzid");
     if (id) ICAL.TimezoneService.register(id, new ICAL.Timezone(zone));
@@ -43,10 +43,13 @@ async function getEvents(rawUrl, start, end) {
     if (item.component.getFirstPropertyValue("status") === "CANCELLED") return;
     const occStart = details.startDate,
       occEnd = details.endDate;
+    // Match the local dates used for display. ICAL.Time.compare treats
+    // floating times and all-day dates as UTC when comparing instants.
+    const startMs = occStart.toJSDate().getTime();
+    const endMs = occEnd.toJSDate().getTime();
     if (
-      occStart.compare(winEnd) >= 0 ||
-      (occEnd.compare(winStart) <= 0 &&
-        !(occStart.compare(occEnd) === 0 && occStart.compare(winStart) >= 0))
+      startMs >= winEnd ||
+      (endMs <= winStart && !(startMs === endMs && startMs >= winStart))
     )
       return;
     const uid =
@@ -87,7 +90,7 @@ async function getEvents(rawUrl, start, end) {
         guard = 0;
       while ((occurrence = iterator.next())) {
         if (++guard > 100000) throw new Error("重复日程数量超出处理范围");
-        if (occurrence.compare(winEnd) >= 0) break;
+        if (occurrence.toJSDate().getTime() >= winEnd) break;
         append(ev, occurrence, ev.getOccurrenceDetails(occurrence));
       }
       // Include exceptions moved into this view from an occurrence outside it.
